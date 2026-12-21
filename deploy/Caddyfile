@@ -1,0 +1,13 @@
+# APP_URL and ACME_EMAIL come from deploy/.env (passed in by compose.yml).
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_URL} {
+	encode zstd gzip
+	reverse_proxy web:3000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

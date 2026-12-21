@@ -37,6 +37,10 @@ currently contains **step 1, the foundations**.
 
 ## Running it on a server (Docker)
 
+**For production use [`deploy/`](deploy) and the step-by-step guide
+[docs/hosting-webhostuk.md](docs/hosting-webhostuk.md)** (HTTPS, nightly backups,
+restore and updates). The quick start below runs the app on plain HTTP port 3000.
+
 Everything runs from one image published by CI to
 `ghcr.io/qboxdevs/support-desk`. On any server with Docker:
 

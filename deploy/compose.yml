@@ -1,0 +1,135 @@
+# Production stack for one server: HTTPS proxy, web app, worker, PostgreSQL,
+# Redis and nightly database backups.
+#
+#   cd deploy && cp .env.example .env   # then fill in .env
+#   docker compose up -d
+#
+# Step-by-step guide: docs/hosting-webhostuk.md
+
+name: abeo-support
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://abeo:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/abeo
+  REDIS_URL: redis://redis:6379
+  APP_URL: ${APP_URL:?set APP_URL in .env}
+  TZ: ${TZ:-Europe/London}
+
+services:
+  # HTTPS in front of the app with automatic Let's Encrypt certificates.
+  # Runs when COMPOSE_PROFILES=caddy (the default in .env.example). Leave it
+  # off if something else on the server (e.g. cPanel's Apache) owns ports 80/443.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_URL: ${APP_URL}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    logging: *logging
+
+  web:
+    image: ${ABEO_IMAGE:-ghcr.io/qboxdevs/support-desk:latest}
+    command: ["web"]
+    restart: unless-stopped
+    # Only reachable from the server itself; the public goes through HTTPS.
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    environment:
+      <<: *app-env
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging: *logging
+
+  worker:
+    image: ${ABEO_IMAGE:-ghcr.io/qboxdevs/support-desk:latest}
+    command: ["worker"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    environment:
+      <<: *app-env
+    depends_on:
+      web:
+        condition: service_healthy
+    logging: *logging
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: abeo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: abeo
+      TZ: ${TZ:-Europe/London}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abeo -d abeo"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Job queue data must never be evicted.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  # Writes a compressed pg_dump to ./backups every night and keeps
+  # BACKUP_KEEP_DAYS days of them. Copy that folder off the server too.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    init: true
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: abeo
+      PGDATABASE: abeo
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_TIME: ${BACKUP_TIME:-02:30}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      TZ: ${TZ:-Europe/London}
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  db-data:
+  redis-data:
+  caddy-data:
+  caddy-config:
