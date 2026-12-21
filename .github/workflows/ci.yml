@@ -96,6 +96,32 @@ jobs:
       - name: Show logs on failure
         if: failure()
         run: docker compose logs
+      - name: Production stack (deploy/) with HTTPS proxy and backups
+        working-directory: deploy
+        run: |
+          docker compose -f ../docker-compose.yml down -v
+          cat > .env <<'ENV'
+          APP_URL=https://localhost
+          ACME_EMAIL=ci@example.com
+          POSTGRES_PASSWORD=ci-only-password
+          SETUP_TOKEN=ci-token
+          COMPOSE_PROFILES=caddy
+          ABEO_IMAGE=abeo-support:ci
+          ENV
+          docker compose up -d --wait --wait-timeout 180
+          curl -fsS http://127.0.0.1:3000/api/health
+          curl -fsSk https://localhost/api/health
+          test "$(curl -sk -o /dev/null -w '%{redirect_url}' https://localhost/login)" = "https://localhost/setup"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = "308"
+          docker compose exec -T backup /bin/sh /backup.sh now
+          ls backups/abeo-*.dump
+          ./restore.sh "$(ls backups/abeo-*.dump | head -1)" --yes
+          docker compose up -d --wait --wait-timeout 180
+          curl -fsSk https://localhost/api/health
+      - name: Show production stack logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose logs
       - name: Sign in to GitHub Container Registry
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@v4
